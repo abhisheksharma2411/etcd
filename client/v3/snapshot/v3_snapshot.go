@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/dustin/go-humanize"
@@ -29,6 +30,16 @@ import (
 	"go.etcd.io/etcd/client/pkg/v3/fileutil"
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
+
+// fsyncDir syncs dir so that a rename into it is durable. Tests replace it.
+var fsyncDir = func(dir string) error {
+	d, err := fileutil.OpenDir(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return fileutil.Fsync(d)
+}
 
 // hasChecksum returns "true" if the file size "n"
 // has appended sha256 hash digest.
@@ -117,6 +128,11 @@ func SaveWithVersion(ctx context.Context, lg *zap.Logger, cfg clientv3.Config, d
 
 	if err = os.Rename(partpath, dbPath); err != nil {
 		return resp.Version, fmt.Errorf("could not rename %s to %s (%w)", partpath, dbPath, err)
+	}
+	// The rename is durable only once the directory is synced. Until then a crash
+	// can lose dbPath even though the snapshot was reported as saved.
+	if err = fsyncDir(filepath.Dir(dbPath)); err != nil {
+		return resp.Version, fmt.Errorf("could not fsync directory of %s (%w)", dbPath, err)
 	}
 	lg.Info("saved", zap.String("path", dbPath))
 	return resp.Version, nil
